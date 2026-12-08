@@ -327,9 +327,9 @@ public class JobManagerConfigurationTest {
         Mockito.when(view2.isCurrent()).thenReturn(false);
         config.handleTopologyEvent(new TopologyEvent(TopologyEvent.Type.PROPERTIES_CHANGED, view2, view3));
 
-        assertEquals("Two delayed tasks pending", 2, manualScheduler.pendingCount());
+        assertEquals("Property-only change keeps the pending delayed task", 1, manualScheduler.pendingCount());
 
-        // Execute all pending tasks — only the latest should fire (earlier caps were deactivated)
+        // Execute the pending task - it runs with the latest capabilities
         ccl.init(1);
         manualScheduler.runAll();
         ccl.await();

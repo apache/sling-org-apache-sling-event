@@ -46,6 +46,27 @@ class ManualScheduler implements ScheduledExecutorService {
     }
 
     /**
+     * Execute the first {@code n} captured tasks, in submission order, and remove them.
+     * Tasks submitted while they run stay pending. No-op after shutdown.
+     */
+    public void runFirst(int n) {
+        if (shutdown) {
+            return;
+        }
+        final List<Runnable> copy = new ArrayList<>(tasks.subList(0, n));
+        tasks.subList(0, n).clear();
+        copy.forEach(Runnable::run);
+    }
+
+    /**
+     * Return a copy of the pending tasks, for example to run them after a shutdown
+     * as a task that was already executing would.
+     */
+    public List<Runnable> pendingTasks() {
+        return new ArrayList<>(tasks);
+    }
+
+    /**
      * Return the number of pending (un-executed) tasks.
      */
     public int pendingCount() {

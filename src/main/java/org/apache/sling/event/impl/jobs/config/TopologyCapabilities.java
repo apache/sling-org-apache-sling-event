@@ -24,7 +24,9 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeMap;
+import java.util.TreeSet;
 
 import org.apache.sling.discovery.InstanceDescription;
 import org.apache.sling.discovery.TopologyView;
@@ -158,6 +160,31 @@ public class TopologyCapabilities {
      */
     public boolean isSame(final Map<String, String> newAllInstancesMap) {
         return this.allInstances.equals(newAllInstancesMap);
+    }
+
+    /**
+     * Whether the provided view has the same instances and the same leaders as the view
+     * these capabilities were created from. Only instance properties (for example the
+     * advertised job topics) may differ.
+     * @param newView The new view
+     * @return {@code true} if membership and leadership are unchanged.
+     */
+    public boolean hasSameMembershipAndLeaders(final TopologyView newView) {
+        return this.isLeader == newView.getLocalInstance().isLeader()
+                && getAllInstancesMap(this.view)
+                        .keySet()
+                        .equals(getAllInstancesMap(newView).keySet())
+                && getLeaderIds(this.view).equals(getLeaderIds(newView));
+    }
+
+    private static Set<String> getLeaderIds(final TopologyView view) {
+        final Set<String> leaders = new TreeSet<>();
+        for (final InstanceDescription desc : view.getInstances()) {
+            if (desc.isLeader()) {
+                leaders.add(desc.getSlingId());
+            }
+        }
+        return leaders;
     }
 
     /**
