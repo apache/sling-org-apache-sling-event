@@ -611,11 +611,36 @@ public class JobManagerConfiguration {
         return (slash ? this.scheduledJobsPathWithSlash : this.scheduledJobsPath);
     }
 
+    /** Guards {@link #checkGeneration} and {@link #pendingCheckGeneration}. */
+    private final Object checkLock = new Object();
+
     /**
-     * Stop processing
+     * Generation of the delayed topology check. Incremented on shutdown and on every
+     * change of membership or leadership, which invalidates already scheduled checks.
+     */
+    private long checkGeneration;
+
+    /** Generation of the scheduled, not yet executed delayed check, or -1 if there is none. */
+    private long pendingCheckGeneration = -1;
+
+    /**
+     * Stop processing and invalidate any scheduled delayed check.
      */
     private void stopProcessing() {
+        this.stopProcessing(true);
+    }
+
+    /**
+     * Stop processing
+     * @param invalidateCheck Whether a scheduled delayed check is invalidated.
+     */
+    private void stopProcessing(final boolean invalidateCheck) {
         logger.debug("Stopping job processing...");
+        if (invalidateCheck) {
+            synchronized (this.checkLock) {
+                this.checkGeneration++;
+            }
+        }
         final TopologyCapabilities caps = this.topologyCapabilities;
 
         if (caps != null) {
@@ -633,8 +658,13 @@ public class JobManagerConfiguration {
      * Start processing
      * @param eventType The event type
      * @param newCaps The new capabilities
+     * @param propertiesOnly {@code true} if only instance properties changed, while membership
+     *        and leadership are unchanged. An already scheduled delayed check is then kept
+     *        (and uses the new capabilities when it runs) instead of being replaced, so frequent
+     *        property changes cannot postpone it indefinitely.
      */
-    private void startProcessing(final Type eventType, final TopologyCapabilities newCaps) {
+    private void startProcessing(
+            final Type eventType, final TopologyCapabilities newCaps, final boolean propertiesOnly) {
         logger.debug("Starting job processing...");
         // create new capabilities and update view
         this.topologyCapabilities = newCaps;
@@ -647,36 +677,70 @@ public class JobManagerConfiguration {
             final FindUnfinishedJobsTask rt = new FindUnfinishedJobsTask(this);
             rt.run();
 
-            final CheckTopologyTask mt = new CheckTopologyTask(this);
+            final CheckTopologyTask mt = new CheckTopologyTask(this, newCaps);
             mt.fullRun();
 
             notifyListeners();
         } else {
             // and run checker again in some seconds (if leader)
             // notify listeners afterwards
+            final long generation;
+            synchronized (this.checkLock) {
+                if (!propertiesOnly) {
+                    this.checkGeneration++;
+                } else if (this.pendingCheckGeneration == this.checkGeneration) {
+                    logger.debug("Only properties changed - keeping already scheduled delayed check");
+                    return;
+                }
+                generation = this.checkGeneration;
+                this.pendingCheckGeneration = generation;
+            }
             final ScheduledExecutorService s = this.scheduler.get();
             if (s == null) {
+                clearPendingCheck(generation);
                 logger.debug("Scheduler already shut down — skipping delayed listener notification");
                 return;
             }
             try {
-                s.schedule(
-                        () -> {
-                            if (newCaps == topologyCapabilities && newCaps.isActive()) {
-                                notifyListeners();
-                                if (newCaps.isLeader() && newCaps.isActive()) {
-                                    final CheckTopologyTask mt = new CheckTopologyTask(JobManagerConfiguration.this);
-                                    mt.fullRun();
-                                }
-                            }
-                        },
-                        this.backgroundLoadDelay,
-                        TimeUnit.SECONDS);
+                s.schedule(() -> runDelayedCheck(generation), this.backgroundLoadDelay, TimeUnit.SECONDS);
             } catch (final java.util.concurrent.RejectedExecutionException e) {
+                clearPendingCheck(generation);
                 logger.debug("Scheduler shut down before task could be submitted — skipping delayed notification", e);
             }
         }
         logger.debug("Job processing started");
+    }
+
+    private void clearPendingCheck(final long generation) {
+        synchronized (this.checkLock) {
+            if (this.pendingCheckGeneration == generation) {
+                this.pendingCheckGeneration = -1;
+            }
+        }
+    }
+
+    /**
+     * Delayed check after a topology change: notify listeners and, on the leader,
+     * run the topology check with the validated capabilities.
+     * @param generation The generation the check was scheduled for
+     */
+    private void runDelayedCheck(final long generation) {
+        final TopologyCapabilities caps;
+        synchronized (this.checkLock) {
+            if (generation != this.checkGeneration) {
+                return;
+            }
+            this.pendingCheckGeneration = -1;
+            // latest capabilities, possibly from property changes after scheduling
+            caps = this.topologyCapabilities;
+        }
+        if (caps != null && caps.isActive()) {
+            notifyListeners();
+            if (caps.isLeader() && caps.isActive()) {
+                final CheckTopologyTask mt = new CheckTopologyTask(this, caps);
+                mt.fullRun();
+            }
+        }
     }
 
     /**
@@ -719,11 +783,16 @@ public class JobManagerConfiguration {
         // check if there is a change of properties which doesn't affect us
         // but we need to use the new view !
         boolean stopProcessing = true;
+        boolean propertiesOnly = false;
         if (event.getType() == Type.PROPERTIES_CHANGED) {
-            final Map<String, String> newAllInstances = TopologyCapabilities.getAllInstancesMap(event.getNewView());
-            if (this.topologyCapabilities != null && this.topologyCapabilities.isSame(newAllInstances)) {
-                logger.debug("No changes in capabilities - updating topology capabilities with new view");
-                stopProcessing = false;
+            final TopologyCapabilities caps = this.topologyCapabilities;
+            if (caps != null) {
+                propertiesOnly = caps.hasSameMembershipAndLeaders(event.getNewView());
+                final Map<String, String> newAllInstances = TopologyCapabilities.getAllInstancesMap(event.getNewView());
+                if (caps.isSame(newAllInstances)) {
+                    logger.debug("No changes in capabilities - updating topology capabilities with new view");
+                    stopProcessing = false;
+                }
             }
         }
 
@@ -737,10 +806,11 @@ public class JobManagerConfiguration {
                 || event.getType() == Type.PROPERTIES_CHANGED) {
 
             if (stopProcessing) {
-                this.stopProcessing();
+                // changed topics still restart the queues, but keep a scheduled check if only properties changed
+                this.stopProcessing(!propertiesOnly);
             }
 
-            this.startProcessing(eventType, new TopologyCapabilities(event.getNewView(), this));
+            this.startProcessing(eventType, new TopologyCapabilities(event.getNewView(), this), propertiesOnly);
         }
         // Leave the previous timestamp intact if handling fails, rather than suggesting successful progress.
         this.lastTopologyEventTime = System.currentTimeMillis();

@@ -62,8 +62,18 @@ public class CheckTopologyTask {
      * @param config The configuration
      */
     public CheckTopologyTask(final JobManagerConfiguration config) {
+        this(config, config.getTopologyCapabilities());
+    }
+
+    /**
+     * Constructor using a specific capabilities snapshot, for example the one a caller
+     * has just validated, instead of re-reading the current capabilities.
+     * @param config The configuration
+     * @param caps The capabilities to use
+     */
+    public CheckTopologyTask(final JobManagerConfiguration config, final TopologyCapabilities caps) {
         this.configuration = config;
-        this.caps = this.configuration.getTopologyCapabilities();
+        this.caps = caps;
     }
 
     /**
