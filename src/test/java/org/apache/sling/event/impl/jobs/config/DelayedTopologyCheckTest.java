@@ -194,6 +194,29 @@ public class DelayedTopologyCheckTest {
     }
 
     /**
+     * A property event whose view moves the instances to a different cluster view is not
+     * property-only: the scheduled check is invalidated and a new one is scheduled.
+     */
+    @Test
+    public void testPropertyEventWithClusterViewChangeReschedules() throws Exception {
+        startAndSubmitDuringChange(LOCAL);
+        final List<Runnable> oldChecks = scheduler.pendingTasks();
+
+        final TopologyView oldView = this.view;
+        final TopologyView newView = createView(LOCAL, TOPIC, "other-cluster");
+        Mockito.when(oldView.isCurrent()).thenReturn(false);
+        config.doHandleTopologyEvent(new TopologyEvent(TopologyEvent.Type.PROPERTIES_CHANGED, oldView, newView));
+        this.view = newView;
+
+        listenerEvents.clear();
+        oldChecks.forEach(Runnable::run);
+        assertTrue("invalidated check does nothing", listenerEvents.isEmpty());
+        assertEquals("a new check is scheduled", oldChecks.size() + 1, scheduler.pendingCount());
+        scheduler.runAll();
+        assertAssigned();
+    }
+
+    /**
      * Shutdown invalidates a check that was kept across property changes.
      */
     @Test
@@ -259,10 +282,14 @@ public class DelayedTopologyCheckTest {
 
     /** Two-instance cluster; the local instance advertises {@code localTopics}. */
     private static TopologyView createView(final String leader, final String localTopics) {
+        return createView(leader, localTopics, "cluster");
+    }
+
+    private static TopologyView createView(final String leader, final String localTopics, final String clusterId) {
         final TopologyView view = mock(TopologyView.class);
         Mockito.when(view.isCurrent()).thenReturn(true);
         final ClusterView cluster = mock(ClusterView.class);
-        Mockito.when(cluster.getId()).thenReturn("cluster");
+        Mockito.when(cluster.getId()).thenReturn(clusterId);
         final Map<String, String> topics = new LinkedHashMap<>();
         topics.put(LOCAL, localTopics);
         topics.put(OTHER, "other/topic");

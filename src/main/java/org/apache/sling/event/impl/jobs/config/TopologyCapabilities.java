@@ -163,18 +163,24 @@ public class TopologyCapabilities {
     }
 
     /**
-     * Whether the provided view has the same instances and the same leaders as the view
-     * these capabilities were created from. Only instance properties (for example the
-     * advertised job topics) may differ.
+     * Whether the provided view has the same instances, in the same cluster views, and the
+     * same leaders as the view these capabilities were created from. Only instance properties
+     * (for example the advertised job topics) may differ.
      * @param newView The new view
      * @return {@code true} if membership and leadership are unchanged.
      */
     public boolean hasSameMembershipAndLeaders(final TopologyView newView) {
         return this.isLeader == newView.getLocalInstance().isLeader()
-                && getAllInstancesMap(this.view)
-                        .keySet()
-                        .equals(getAllInstancesMap(newView).keySet())
+                && getClusterViewIds(this.view).equals(getClusterViewIds(newView))
                 && getLeaderIds(this.view).equals(getLeaderIds(newView));
+    }
+
+    private static Map<String, String> getClusterViewIds(final TopologyView view) {
+        final Map<String, String> clusterViewIds = new TreeMap<>();
+        for (final InstanceDescription desc : view.getInstances()) {
+            clusterViewIds.put(desc.getSlingId(), desc.getClusterView().getId());
+        }
+        return clusterViewIds;
     }
 
     private static Set<String> getLeaderIds(final TopologyView view) {
